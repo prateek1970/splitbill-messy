@@ -41,15 +41,21 @@ def test_missing_group_returns_404(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     assert client.get("/groups/999").status_code == 404
     assert client.get("/groups/999/settlement").status_code == 404
+    assert client.get("/groups/999/summary").status_code == 404
 
 
-def test_rejects_blank_group_or_participant_name(tmp_path, monkeypatch):
+def test_rejects_blank_or_duplicate_names_and_bad_body(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
+    assert client.post("/groups", json=["not", "a", "dict"]).status_code in (400, 422)
+
     blank_group = client.post("/groups", json={"name": "   ", "participants": ["Asha"]})
     assert blank_group.status_code in (400, 422)
 
     blank_person = client.post("/groups", json={"name": "Trip", "participants": ["Asha", " "]})
     assert blank_person.status_code in (400, 422)
+
+    duplicate = client.post("/groups", json={"name": "Trip", "participants": ["Asha", "Asha"]})
+    assert duplicate.status_code in (400, 422)
 
     empty_people = client.post("/groups", json={"name": "Trip", "participants": []})
     assert empty_people.status_code in (400, 422)

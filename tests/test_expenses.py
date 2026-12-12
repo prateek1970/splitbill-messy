@@ -90,12 +90,38 @@ def test_rejects_bad_amounts_unknown_people_and_missing_group(tmp_path, monkeypa
 
     group_id = client.post("/groups", json={"name": "Trip", "participants": ["Asha", "Dev"]}).json()["id"]
 
-    for bad_amount in ["0.00", "-10.00", "abc", "", "NaN", "inf", None]:
+    for bad_amount in ["0.00", "-10.00", "10.123", "abc", "", "NaN", "inf", None, True]:
         res = client.post(
             f"/groups/{group_id}/expenses",
             json={"payer": "Asha", "amount": bad_amount, "description": "tea"},
         )
         assert res.status_code in (400, 422), f"Expected 400/422 for {bad_amount!r}, got {res.status_code}"
+
+    assert client.post(f"/groups/{group_id}/expenses", json=["bad"]).status_code in (400, 422)
+
+    blank_payer = client.post(
+        f"/groups/{group_id}/expenses",
+        json={"payer": "  ", "amount": "10.00", "description": "tea"},
+    )
+    assert blank_payer.status_code in (400, 422)
+
+    bad_desc = client.post(
+        f"/groups/{group_id}/expenses",
+        json={"payer": "Asha", "amount": "10.00", "description": 123},
+    )
+    assert bad_desc.status_code in (400, 422)
+
+    empty_parts = client.post(
+        f"/groups/{group_id}/expenses",
+        json={"payer": "Asha", "amount": "10.00", "description": "tea", "participants": []},
+    )
+    assert empty_parts.status_code in (400, 422)
+
+    dup_parts = client.post(
+        f"/groups/{group_id}/expenses",
+        json={"payer": "Asha", "amount": "10.00", "description": "tea", "participants": ["Asha", "Asha"]},
+    )
+    assert dup_parts.status_code in (400, 422)
 
     unknown_payer = client.post(
         f"/groups/{group_id}/expenses",
@@ -116,6 +142,10 @@ def test_summary_and_apostrophe_expense(tmp_path, monkeypatch):
         "/groups",
         json={"name": "O'Brien's Trip", "participants": ["O'Brien", "Dev"]},
     ).json()["id"]
+    empty_summary = client.get(f"/groups/{group_id}/summary")
+    assert empty_summary.status_code == 200
+    assert empty_summary.json()["summary"] == "O'Brien's Trip is settled"
+
     res = client.post(
         f"/groups/{group_id}/expenses",
         json={"payer": "O'Brien", "amount": "21.00", "description": "O'Brien's cab"},
@@ -124,3 +154,38 @@ def test_summary_and_apostrophe_expense(tmp_path, monkeypatch):
     summary = client.get(f"/groups/{group_id}/summary")
     assert summary.status_code == 200
     assert "Dev pays O'Brien" in summary.json()["summary"]
+
+
+def test_config_models_currency_utils_and_exception_helpers(tmp_path, monkeypatch):
+    from app.config import currency_label, database_path
+    from app.currency_utils import as_money, round_rupees
+    from app.exceptions import swallow
+    from app.models import transfer_payload
+    from app.settlement_engine import settle
+
+    monkeypatch.setenv("SPLITBILL_DB", str(tmp_path / "c.db"))
+    monkeypatch.setenv("SPLITBILL_CURRENCY", "INR")
+    assert database_path().endswith("c.db")
+    assert currency_label() == "INR"
+    assert transfer_payload("Dev", "Asha", "34.00") == {"from": "Dev", "to": "Asha", "amount": "34.00"}
+    assert round_rupees("12.50") == 12.5
+    assert as_money(12) == "12.00"
+    assert as_money("12.50") == "12.50"
+
+    @swallow
+    def boom():
+        raise RuntimeError("boom")
+
+    assert boom().status_code == 500
+
+    transfers = settle(
+        [
+            {"payer": "Asha", "amount": "10.50", "participants": ["Dev", "Asha"]},
+            {"payer": "Rhea", "amount": "20.00", "participants": ["Dev", "Rhea"]},
+        ],
+        ["Dev", "Rhea", "Asha"],
+    )
+    assert transfers == [
+        {"from": "Dev", "to": "Rhea", "amount": "10.00"},
+        {"from": "Dev", "to": "Asha", "amount": "5.25"},
+    ]
